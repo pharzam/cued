@@ -90,7 +90,12 @@ struct TooltipView: View {
 
     private func result(_ r: ExplainResult) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            persian(r.definition, size: 14)
+            Text(r.definition)
+                .font(.system(size: 14))
+                .lineSpacing(3)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
 
             Divider().opacity(0.4)
 
