@@ -27,8 +27,17 @@ build | install)
     cp "$OUT/cue-mac" "$APP/Contents/MacOS/cue-mac"
     cp Info.plist "$APP/Contents/Info.plist"
     plutil -lint "$APP/Contents/Info.plist" >/dev/null
-    # Ad-hoc by default. The Accessibility grant is tied to this signature (see README).
-    codesign --force --sign "${CODESIGN_IDENTITY:--}" --identifier dev.cue.cue-mac "$APP"
+    # The Accessibility grant is tied to the signature (see README). Use the local
+    # "cue-mac local signing" certificate if it exists, else ad-hoc (grant resets on each build).
+    IDENTITY="${CODESIGN_IDENTITY:-}"
+    if [[ -z "$IDENTITY" ]]; then
+        if security find-identity -v -p codesigning | grep -q '"cue-mac local signing"'; then
+            IDENTITY="cue-mac local signing"
+        else
+            IDENTITY="-"
+        fi
+    fi
+    codesign --force --sign "$IDENTITY" --identifier dev.cue.cue-mac "$APP"
     echo "built $PWD/$APP"
 
     if [[ "${1}" == "install" ]]; then
