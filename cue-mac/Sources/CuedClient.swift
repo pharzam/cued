@@ -3,17 +3,17 @@ import Foundation
 struct ExplainResult: Decodable, Equatable {
     let providerUsed: String
     let definition: String
-    let faTranslation: String
-    let trTranslation: String
     let followUpTerms: [String]
 
     enum CodingKeys: String, CodingKey {
         case providerUsed = "provider_used"
         case definition
-        case faTranslation = "fa_translation"
-        case trTranslation = "tr_translation"
         case followUpTerms = "follow_up_terms"
     }
+}
+
+struct TranslateResult: Decodable, Equatable {
+    let translation: String
 }
 
 /// Answer to `"detail": true`: a longer definition, no translations.
@@ -75,6 +75,14 @@ final class CuedClient {
         ]
         if let provider { body["provider_override"] = .init(provider) }
         return try await send("POST", "explain", body: body)
+    }
+
+    /// Translate the description text. `lang` is "fa" or "tr".
+    func translate(text: String, lang: String, term: String, provider: String?) async throws -> String {
+        var body: [String: AnyEncodable] = ["text": .init(text), "lang": .init(lang), "target_term": .init(term)]
+        if let provider { body["provider_override"] = .init(provider) }
+        let r: TranslateResult = try await send("POST", "translate", body: body)
+        return r.translation
     }
 
     func detail(term: String, window: String, sourceApp: String, provider: String?) async throws -> DetailResult {

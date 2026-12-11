@@ -11,7 +11,8 @@ func check(_ ok: @autoclosure () -> Bool, _ name: String, line: Int = #line) {
 let real = #"{"provider_used":"devin_cli","definition":"Idempotent یعنی اجرای چندباره‌ی یک عملیات همان نتیجه‌ی یک‌بار اجرا را داشته باشد. در PUT، اگر retry انجام شود، وضعیت نهایی resource تغییرِ اضافی نمی‌کند.","fa_translation":"توان‌همانی","tr_translation":"tekrar uygulandığında aynı sonucu veren","follow_up_terms":["PUT","retry","resource"]}"#
 let r = try! JSONDecoder().decode(ExplainResult.self, from: Data(real.utf8))
 check(r.providerUsed == "devin_cli" && r.followUpTerms == ["PUT", "retry", "resource"], "decode explain result")
-check(r.trTranslation.contains("ğ"), "decode keeps Turkish letters")
+let tj = #"{"provider_used":"default","lang":"tr","translation":"Bir işlem, tekrarlandığında aynı sonucu veriyorsa idempotenttir."}"#
+check((try! JSONDecoder().decode(TranslateResult.self, from: Data(tj.utf8))).translation.contains("ğ"), "decode translate result keeps Turkish letters")
 
 let cfgJSON = #"{"listen":"127.0.0.1:47321","active_provider":"fast_cloud","providers":{"devin_cli":{"type":"cli","command":"devin"},"local_or_openai":{"type":"openai_compat","base_url":"x"},"fast_cloud":{"type":"gemini","model":"m"}}}"#
 let c = try! JSONDecoder().decode(CuedConfig.self, from: Data(cfgJSON.utf8))

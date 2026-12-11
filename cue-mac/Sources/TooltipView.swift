@@ -89,14 +89,8 @@ struct TooltipView: View {
     }
 
     private func result(_ r: ExplainResult, _ entry: TooltipModel.Entry) -> some View {
-        var definition = r.definition
-        var chips = r.followUpTerms
-        if entry.showDetail, case .done(let d) = entry.detail {
-            definition = d.definition
-            if !d.followUpTerms.isEmpty { chips = d.followUpTerms }
-        }
-        return VStack(alignment: .leading, spacing: 10) {
-            Text(definition)
+        VStack(alignment: .leading, spacing: 10) {
+            Text(entry.shownDefinition ?? r.definition)
                 .font(.system(size: 14))
                 .lineSpacing(3)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -110,22 +104,18 @@ struct TooltipView: View {
                 langButton("FA", .fa)
                 langButton("TR", .tr)
                 Spacer()
-                Button { model.copyCurrent() } label: {
-                    Label(model.copied ? "Copied" : "Copy", systemImage: model.copied ? "checkmark" : "doc.on.doc")
-                        .font(.system(size: 11))
+                if case .done? = model.currentTranslation {
+                    Button { model.copyCurrent() } label: {
+                        Label(model.copied ? "Copied" : "Copy", systemImage: model.copied ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 11))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Copy the \(model.lang == .fa ? "Persian" : "Turkish") translation")
                 }
-                .buttonStyle(.plain)
-                .help("Copy the \(model.lang == .fa ? "Persian" : "Turkish") translation")
             }
-            if model.lang == .fa {
-                persian(r.faTranslation, size: 15)
-            } else {
-                Text(r.trTranslation)
-                    .font(.system(size: 14))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
-            }
+            translationView
 
+            let chips = entry.shownChips
             if !chips.isEmpty {
                 FlowLayout(spacing: 6) {
                     ForEach(chips, id: \.self) { t in
@@ -138,6 +128,41 @@ struct TooltipView: View {
                         .buttonStyle(.plain)
                     }
                 }
+            }
+        }
+    }
+
+    /// Only shown after the user picks FA or TR.
+    @ViewBuilder
+    private var translationView: some View {
+        switch model.currentTranslation {
+        case nil:
+            EmptyView()
+        case .loading(let since)?:
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Translating…").font(.system(size: 12))
+                TimelineView(.periodic(from: since, by: 0.5)) { ctx in
+                    Text("\(Int(ctx.date.timeIntervalSince(since)))s")
+                        .font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
+                }
+            }
+        case .done(let text)?:
+            if model.lang == .fa {
+                persian(text, size: 15)
+            } else {
+                Text(text)
+                    .font(.system(size: 14))
+                    .lineSpacing(3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+        case .failed(let msg)?:
+            VStack(alignment: .leading, spacing: 4) {
+                Text(msg).font(.system(size: 11)).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                linkButton("Try again", "arrow.clockwise") { model.retryTranslation() }
             }
         }
     }
@@ -189,7 +214,7 @@ struct TooltipView: View {
 
     private func langButton(_ title: String, _ lang: Lang) -> some View {
         let on = model.lang == lang
-        return Button { model.lang = lang } label: {
+        return Button { model.selectLang(lang) } label: {
             Text(title)
                 .font(.system(size: 11, weight: .semibold))
                 .padding(.horizontal, 10).padding(.vertical, 3)

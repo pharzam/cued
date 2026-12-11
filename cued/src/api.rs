@@ -16,7 +16,9 @@ use tokio::sync::RwLock;
 
 use crate::config::{self, Config, ProviderConfig};
 use crate::extract::first_json_object;
-use crate::prompt::{self, DefinitionOutput, ExplainRequest, ExplainResponse, ModelOutput, TranslationOutput};
+use crate::prompt::{
+    self, DefinitionOutput, ExplainRequest, ExplainResponse, Lang, TranslateRequest, TranslateResponse, TranslationOutput,
+};
 use crate::providers::{self, ProviderError};
 
 #[derive(Clone)]
@@ -42,6 +44,7 @@ pub fn router(state: AppState) -> Router {
         .route("/config", get(get_config))
         .route("/config/provider", post(set_provider))
         .route("/explain", post(explain))
+        .route("/translate", post(translate))
         .layer(middleware::from_fn(guard))
         .with_state(state)
 }
@@ -140,10 +143,30 @@ async fn set_provider(State(s): State<AppState>, Json(body): Json<SetProvider>) 
     Ok(Json(json!({ "active_provider": body.provider, "persisted": body.persist })))
 }
 
-/// What to run for one request, copied out of the config so no lock is held while we wait.
-enum Plan {
-    Single(ProviderConfig),
-    Split { definition: ProviderConfig, detail: ProviderConfig, translation: ProviderConfig },
+/// The provider to run for each kind of work. A plain provider does all of it.
+struct Plan {
+    definition: ProviderConfig,
+    detail: ProviderConfig,
+    translation: ProviderConfig,
+}
+
+/// Copy what we need out of the config, so no lock is held while we wait.
+async fn plan_for(s: &AppState, override_name: Option<&String>) -> Result<(String, Plan), ApiError> {
+    let cfg = s.config.read().await;
+    let name = override_name.cloned().unwrap_or_else(|| cfg.active_provider.clone());
+    let get = |n: &String| {
+        cfg.providers
+            .get(n)
+            .cloned()
+            .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, format!("unknown provider '{n}'")))
+    };
+    let plan = match get(&name)? {
+        ProviderConfig::Split(sp) => {
+            Plan { definition: get(&sp.definition)?, detail: get(&sp.detail)?, translation: get(&sp.translation)? }
+        }
+        p => Plan { definition: p.clone(), detail: p.clone(), translation: p },
+    };
+    Ok((name, plan))
 }
 
 /// Run one provider and read the first JSON object of shape `T` from its output.
@@ -172,47 +195,45 @@ async fn explain(State(s): State<AppState>, Json(req): Json<ExplainRequest>) -> 
     if term.chars().count() > prompt::MAX_TERM_CHARS {
         return Err(ApiError::bad(format!("target_term is longer than {} characters", prompt::MAX_TERM_CHARS)));
     }
-
-    let (name, plan) = {
-        let cfg = s.config.read().await;
-        let name = req.provider_override.clone().unwrap_or_else(|| cfg.active_provider.clone());
-        let unknown = || ApiError(StatusCode::NOT_FOUND, format!("unknown provider '{name}'"));
-        let plan = match cfg.providers.get(&name).ok_or_else(unknown)? {
-            ProviderConfig::Split(sp) => {
-                let get = |n: &String| {
-                    cfg.providers.get(n).cloned().ok_or_else(|| {
-                        ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("split provider uses unknown provider '{n}'"))
-                    })
-                };
-                Plan::Split { definition: get(&sp.definition)?, detail: get(&sp.detail)?, translation: get(&sp.translation)? }
-            }
-            other => Plan::Single(other.clone()),
-        };
-        (name, plan)
-    };
+    let (name, plan) = plan_for(&s, req.provider_override.as_ref()).await?;
 
     let user = prompt::user_prompt(&req);
-    let bad_output = || ApiError(StatusCode::BAD_GATEWAY, "provider returned an empty answer".to_string());
-
-    let response = match (plan, req.detail) {
-        (Plan::Single(p), false) => {
-            let m: ModelOutput = call(&s.http, &p, prompt::SYSTEM_PROMPT, &user, &name).await?;
-            ExplainResponse::full(&name, &term, m)
-        }
-        (Plan::Single(p), true) | (Plan::Split { detail: p, .. }, true) => {
-            let d: DefinitionOutput = call(&s.http, &p, prompt::DETAIL_PROMPT, &user, "detail").await?;
-            ExplainResponse::detail(&name, &term, d)
-        }
-        (Plan::Split { definition, translation, .. }, false) => {
-            // The two parts do not depend on each other: run them together.
-            let (d, t) = tokio::join!(
-                call::<DefinitionOutput>(&s.http, &definition, prompt::DEFINITION_PROMPT, &user, "definition"),
-                call::<TranslationOutput>(&s.http, &translation, prompt::TRANSLATION_PROMPT, &user, "translation"),
-            );
-            ExplainResponse::from_parts(&name, &term, d?, t?)
-        }
+    let (cfg, system, part) = if req.detail {
+        (&plan.detail, prompt::DETAIL_PROMPT, "detail")
+    } else {
+        (&plan.definition, prompt::DEFINITION_PROMPT, "definition")
     };
-    response.map(Json).ok_or_else(bad_output)
+    let out: DefinitionOutput = call(&s.http, cfg, system, &user, part).await?;
+    ExplainResponse::new(&name, &term, out)
+        .map(Json)
+        .ok_or_else(|| ApiError(StatusCode::BAD_GATEWAY, "provider returned an empty answer".to_string()))
+}
+
+/// Translate a text (the description in the tooltip) into Persian or Turkish.
+async fn translate(State(s): State<AppState>, Json(req): Json<TranslateRequest>) -> Result<Json<TranslateResponse>, ApiError> {
+    let text = req.text.trim();
+    if text.is_empty() {
+        return Err(ApiError::bad("text is empty"));
+    }
+    if text.chars().count() > prompt::MAX_TRANSLATE_CHARS {
+        return Err(ApiError::bad(format!("text is longer than {} characters", prompt::MAX_TRANSLATE_CHARS)));
+    }
+    let (name, plan) = plan_for(&s, req.provider_override.as_ref()).await?;
+
+    let system = prompt::translate_prompt(req.lang.name());
+    let out: TranslationOutput = call(&s.http, &plan.translation, &system, &prompt::translate_user_prompt(&req), "translation").await?;
+    let translation = out.translation.trim().to_string();
+    if translation.is_empty() {
+        return Err(ApiError(StatusCode::BAD_GATEWAY, "provider returned an empty answer".to_string()));
+    }
+    Ok(Json(TranslateResponse {
+        provider_used: name,
+        lang: match req.lang {
+            Lang::Fa => "fa",
+            Lang::Tr => "tr",
+        },
+        translation,
+    }))
 }
 
 #[cfg(test)]

@@ -21,9 +21,10 @@ The default provider is `default`, a `split` provider (see `cued/src/config.rs`)
 | --- | --- | --- |
 | short English definition | `devin_flash` | `swe-2-flash-medium` |
 | "More detail" button | `devin_haiku` | `claude-haiku-5-5-low` |
-| Persian and Turkish translation | `devin_gemini` | `gemini-3-7-flash-low` |
+| Persian and Turkish translation of the description | `devin_gemini` | `gemini-3-7-flash-low` |
 
-The definition and the translation run at the same time. Pick a single provider in the tooltip menu
+The first lookup returns only the English description. A translation is requested only when you click
+**FA** or **TR**, and it translates the description you see (short or detailed). Pick a single provider in the tooltip menu
 to use one model for everything. `fast_cloud` (Gemini API) needs `GEMINI_API_KEY` in the shell that starts `cued`.
 
 ## Accessibility permission (required)
@@ -56,8 +57,7 @@ Normal clicks and drags are never touched. The menu-bar icon has a switch for th
 
 The tooltip does not take focus from your app. Close it with `×`, a click outside, or `Esc`.
 `Esc` is only seen if Accessibility is allowed, and the app below still receives the key too.
-Click a term chip to explain it in the same panel. `Back` goes up one level. `FA` / `TR` switch the
-translation, and Copy copies the one you see. **More detail** asks for a longer English explanation. The provider menu switches provider and retries.
+Click a term chip to explain it in the same panel. `Back` goes up one level. `FA` / `TR` translate the description on demand (click again to hide), and Copy copies the translation. **More detail** asks for a longer English explanation. The provider menu switches provider and retries.
 
 ### Services menu
 

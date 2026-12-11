@@ -10,7 +10,7 @@ use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
-const GOOD: &str = r#"{"definition":"تعریف با API","fa_translation":"ترجمه","tr_translation":"çeviri","follow_up_terms":["a","b","c","d"," "]}"#;
+const GOOD: &str = r#"{"definition":"Plain English with API.","follow_up_terms":["a","b","c","d"," "]}"#;
 
 fn sh(script: &str, timeout_secs: u64) -> ProviderConfig {
     ProviderConfig::Cli(CliConfig {
@@ -75,7 +75,8 @@ async fn explain_extracts_json_from_noisy_output_and_reads_stdin() {
     let (st, v) = call(&app, "POST", "/explain", Some(json!({"target_term":"idempotent","local_window":"x","source_app":"Xcode"})), &[]).await;
     assert_eq!(st, StatusCode::OK, "{v}");
     assert_eq!(v["provider_used"], "p");
-    assert_eq!(v["fa_translation"], "ترجمه");
+    assert_eq!(v["definition"], "Plain English with API.");
+    assert!(v.get("fa_translation").is_none(), "translations are not part of /explain");
     assert_eq!(v["follow_up_terms"], json!(["a", "b", "c"]));
 }
 
@@ -185,46 +186,56 @@ fn canned(needle: &str, json: &str) -> ProviderConfig {
 
 const DEF: &str = r#"{"definition":"Plain English.","follow_up_terms":["PUT","Idempotent","a","b","c"]}"#;
 const DETAIL: &str = r#"{"definition":"A longer explanation with more words.","follow_up_terms":["retry"]}"#;
-const TRANS: &str = r#"{"fa_translation":"ترجمه (idempotent)","tr_translation":"idempotent (idempotent)"}"#;
+const TRANS: &str = r#"{"translation":"ترجمه با kqueue"}"#;
 
-#[tokio::test]
-async fn split_runs_parts_with_their_own_prompts_and_merges() {
+fn split_state() -> Router {
     let (s, _) = state(
         vec![
             ("default", split("d", "h", "t")),
             ("d", canned("1-2 short sentences", DEF)),
             ("h", canned("3-5 short sentences", DETAIL)),
-            ("t", canned("fa_translation", TRANS)),
+            ("t", canned("into Persian", TRANS)),
         ],
         "default",
     );
-    let app = router(s);
+    router(s)
+}
+
+#[tokio::test]
+async fn split_uses_each_part_with_its_own_prompt() {
+    let app = split_state();
     let (st, v) = call(&app, "POST", "/explain", Some(json!({"target_term":"idempotent","local_window":"x"})), &[]).await;
     assert_eq!(st, StatusCode::OK, "{v}");
     assert_eq!(v["provider_used"], "default");
     assert_eq!(v["definition"], "Plain English.");
-    assert_eq!(v["fa_translation"], "ترجمه (idempotent)");
-    assert_eq!(v["tr_translation"], "idempotent", "echo is collapsed");
     assert_eq!(v["follow_up_terms"], json!(["PUT", "a", "b"]), "target term dropped, capped at 3");
+    assert!(v.get("fa_translation").is_none());
 
-    // detail uses the detail provider only and has no translations
     let (st, v) = call(&app, "POST", "/explain", Some(json!({"target_term":"idempotent","detail":true})), &[]).await;
     assert_eq!(st, StatusCode::OK, "{v}");
     assert_eq!(v["definition"], "A longer explanation with more words.");
-    assert!(v.get("fa_translation").is_none() && v.get("tr_translation").is_none());
+
+    let (st, v) = call(&app, "POST", "/translate", Some(json!({"text":"It waits for events.","lang":"fa","target_term":"kqueue"})), &[]).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!((v["lang"].as_str(), v["translation"].as_str(), v["provider_used"].as_str()), (Some("fa"), Some("ترجمه با kqueue"), Some("default")));
 }
 
 #[tokio::test]
-async fn split_parts_run_in_parallel() {
-    let slow = |json: &str| sh(&format!("cat >/dev/null; sleep 1; echo '{json}'"), 5);
-    let (s, _) = state(
-        vec![("default", split("d", "d", "t")), ("d", slow(DEF)), ("t", slow(TRANS))],
-        "default",
-    );
-    let t = std::time::Instant::now();
-    let (st, _) = call(&router(s), "POST", "/explain", Some(json!({"target_term":"x"})), &[]).await;
-    assert_eq!(st, StatusCode::OK);
-    assert!(t.elapsed().as_millis() < 1800, "took {:?}", t.elapsed());
+async fn translate_asks_for_the_right_language_and_validates() {
+    let (s, _) = state(vec![("p", canned("into Turkish", r#"{"translation":"çeviri"}"#))], "p");
+    let app = router(s);
+    let (st, v) = call(&app, "POST", "/translate", Some(json!({"text":"Hello","lang":"tr"})), &[]).await;
+    assert_eq!((st, v["translation"].as_str()), (StatusCode::OK, Some("çeviri")));
+    // Persian prompt does not match this provider's needle: the provider fails
+    let (st, _) = call(&app, "POST", "/translate", Some(json!({"text":"Hello","lang":"fa"})), &[]).await;
+    assert_eq!(st, StatusCode::BAD_GATEWAY);
+    let (st, _) = call(&app, "POST", "/translate", Some(json!({"text":"  ","lang":"fa"})), &[]).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = call(&app, "POST", "/translate", Some(json!({"text":"x","lang":"de"})), &[]).await;
+    assert!(st.is_client_error());
+    let long = "x".repeat(4001);
+    let (st, _) = call(&app, "POST", "/translate", Some(json!({"text":long,"lang":"fa"})), &[]).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]
@@ -233,17 +244,12 @@ async fn split_failure_names_the_part() {
         vec![("default", split("d", "d", "t")), ("d", canned("1-2 short sentences", DEF)), ("t", sh("cat >/dev/null; exit 3", 5))],
         "default",
     );
-    let (st, v) = call(&router(s), "POST", "/explain", Some(json!({"target_term":"x"})), &[]).await;
+    let app = router(s);
+    let (st, _) = call(&app, "POST", "/explain", Some(json!({"target_term":"x"})), &[]).await;
+    assert_eq!(st, StatusCode::OK, "a broken translation part must not affect /explain");
+    let (st, v) = call(&app, "POST", "/translate", Some(json!({"text":"x","lang":"fa"})), &[]).await;
     assert_eq!(st, StatusCode::BAD_GATEWAY);
     assert!(v["error"].as_str().unwrap().starts_with("translation:"), "{v}");
-}
-
-#[tokio::test]
-async fn single_provider_detail_mode_uses_detail_prompt() {
-    let (s, _) = state(vec![("p", canned("3-5 short sentences", DETAIL))], "p");
-    let (st, v) = call(&router(s), "POST", "/explain", Some(json!({"target_term":"x","detail":true})), &[]).await;
-    assert_eq!(st, StatusCode::OK, "{v}");
-    assert_eq!(v["definition"], "A longer explanation with more words.");
 }
 
 #[test]

@@ -40,7 +40,7 @@ build | install)
     codesign --force --sign "$IDENTITY" --identifier dev.cue.cue-mac "$APP"
     echo "built $PWD/$APP"
 
-    if [[ "${1}" == "install" ]]; then
+    if [[ "${1:-}" == "install" ]]; then
         mkdir -p "$HOME/Applications"
         rm -rf "$HOME/Applications/$APP"
         cp -R "$APP" "$HOME/Applications/$APP"
