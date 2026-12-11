@@ -116,7 +116,7 @@ impl Default for Config {
                 timeout_secs: 15,
             }),
         );
-        Config { listen: default_listen(), active_provider: "devin_cli".into(), providers }
+        Config { listen: default_listen(), active_provider: "fast_cloud".into(), providers }
     }
 }
 

@@ -166,6 +166,7 @@ async fn default_config_is_created_and_reloaded() {
     assert!(path.exists());
     let b = cued::config::load_or_create(&path).await.unwrap();
     assert_eq!(a.active_provider, b.active_provider);
+    assert_eq!(a.active_provider, "fast_cloud");
     assert_eq!(b.providers.len(), 3);
     // Invalid file is an error and is not overwritten.
     std::fs::write(&path, "{ broken").unwrap();
