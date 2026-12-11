@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private var toggleItem: NSMenuItem!
     private var accessItem: NSMenuItem!
+    private let providerMenu = NSMenu()
     private var hotKeyRef: EventHotKeyRef?
     private var busy = false
 
@@ -109,6 +110,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         now.target = self
         menu.addItem(now)
 
+        let providerItem = NSMenuItem(title: "Default model", action: nil, keyEquivalent: "")
+        providerItem.submenu = providerMenu
+        menu.addItem(providerItem)
+
         menu.addItem(.separator())
         accessItem = NSMenuItem(title: "", action: #selector(openAccessibilitySettings), keyEquivalent: "")
         accessItem.target = self
@@ -119,7 +124,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshAccessibilityItem()
     }
 
-    func menuWillOpen(_ menu: NSMenu) { refreshAccessibilityItem() }
+    func menuWillOpen(_ menu: NSMenu) {
+        refreshAccessibilityItem()
+        if menu === statusItem.menu { refreshProviderMenu() }
+    }
+
+    /// List the providers `cued` knows. The active one has a check mark.
+    private func refreshProviderMenu() {
+        Task { @MainActor in
+            providerMenu.removeAllItems()
+            do {
+                let cfg = try await client.config()
+                for name in orderedProviders(cfg.providerNames) {
+                    let item = NSMenuItem(title: name, action: #selector(pickProvider(_:)), keyEquivalent: "")
+                    item.target = self
+                    item.representedObject = name
+                    item.state = name == cfg.activeProvider ? .on : .off
+                    providerMenu.addItem(item)
+                }
+            } catch {
+                let item = NSMenuItem(title: (error as? CuedError)?.message ?? "cued is not reachable", action: nil, keyEquivalent: "")
+                item.isEnabled = false
+                providerMenu.addItem(item)
+            }
+        }
+    }
+
+    /// Make this provider the default. It is saved in the config file, so it stays after a restart of cued.
+    @objc private func pickProvider(_ sender: NSMenuItem) {
+        guard let name = sender.representedObject as? String else { return }
+        Task { @MainActor in
+            do { try await client.setProvider(name, persist: true) }
+            catch { NSSound.beep(); NSLog("cue: could not set default model: \(error)") }
+        }
+    }
 
     private func refreshAccessibilityItem() {
         let ok = AXIsProcessTrusted()

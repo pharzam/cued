@@ -65,8 +65,9 @@ final class CuedClient {
         try await send("GET", "config", body: Optional<[String: String]>.none)
     }
 
-    func setProvider(_ name: String) async throws {
-        let _: Ignored2 = try await send("POST", "config/provider", body: ["provider": AnyEncodable(name), "persist": AnyEncodable(false)])
+    /// `persist: true` also writes the choice to `~/.config/cue/config.json`.
+    func setProvider(_ name: String, persist: Bool = false) async throws {
+        let _: Ignored2 = try await send("POST", "config/provider", body: ["provider": AnyEncodable(name), "persist": AnyEncodable(persist)])
     }
 
     func explain(term: String, window: String, sourceApp: String, provider: String?) async throws -> ExplainResult {
