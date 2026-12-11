@@ -1,0 +1,162 @@
+import AppKit
+import Carbon.HIToolbox
+
+// A Carbon hot key callback is a C function pointer. It cannot capture, so it goes through this global.
+@MainActor private var hotKeyAction: (() -> Void)?
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private let client = CuedClient()
+    private lazy var tooltip = TooltipController(client: client)
+    private let trigger = MouseTrigger()
+    private var statusItem: NSStatusItem!
+    private var toggleItem: NSMenuItem!
+    private var accessItem: NSMenuItem!
+    private var hotKeyRef: EventHotKeyRef?
+    private var busy = false
+
+    private static let enabledKey = "optionDragEnabled"
+
+    func applicationDidFinishLaunching(_ note: Notification) {
+        UserDefaults.standard.register(defaults: [Self.enabledKey: true])
+        buildMenu()
+
+        // Ask for Accessibility once. macOS shows its own dialog.
+        _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
+
+        trigger.enabled = UserDefaults.standard.bool(forKey: Self.enabledKey)
+        trigger.onTrigger = { [weak self] p in self?.lookupSelection(at: p) }
+        trigger.onMouseDown = { [weak self] p in
+            guard let self, tooltip.isVisible, !tooltip.frame.contains(p) else { return }
+            tooltip.hide()
+        }
+        trigger.onEscape = { [weak self] in
+            guard let self, tooltip.isVisible else { return }
+            tooltip.hide()
+        }
+        trigger.start()
+
+        registerHotKey()
+
+        // Services menu: "Look Up with cue".
+        NSApp.servicesProvider = self
+        NSUpdateDynamicServices()
+
+        handleDebugArguments()
+    }
+
+    // MARK: lookup
+
+    /// Read the selection on a background thread, then show the panel on the main thread.
+    private func lookupSelection(at point: CGPoint) {
+        guard !busy else { return }
+        busy = true
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let outcome = Capture.capture()
+            Task { @MainActor in
+                guard let self else { return }
+                self.busy = false
+                if case .selection(let s) = outcome {
+                    self.tooltip.show(term: s.text, window: s.window, sourceApp: s.sourceApp, at: point)
+                }
+            }
+        }
+    }
+
+    /// Services entry point. The selector is `lookUpWithCue:userData:error:`.
+    @objc func lookUpWithCue(_ pboard: NSPasteboard, userData: String, error: AutoreleasingUnsafeMutablePointer<NSString>) {
+        guard let text = trimmedSelection(pboard.string(forType: .string)), text.count <= Limits.maxSelection else {
+            error.pointee = "cue: select 1 to \(Limits.maxSelection) characters." as NSString
+            return
+        }
+        let app = NSWorkspace.shared.frontmostApplication?.localizedName ?? ""
+        let point = NSEvent.mouseLocation
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated { self?.tooltip.show(term: text, window: text, sourceApp: app, at: point) }
+        }
+    }
+
+    // MARK: hot key (Option + Shift + Space)
+
+    private func registerHotKey() {
+        hotKeyAction = { [weak self] in self?.lookupSelection(at: NSEvent.mouseLocation) }
+        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
+            DispatchQueue.main.async { MainActor.assumeIsolated { hotKeyAction?() } }
+            return noErr
+        }, 1, &spec, nil, nil)
+        let id = EventHotKeyID(signature: OSType(0x6375_6521), id: 1)   // 'cue!'
+        let status = RegisterEventHotKey(UInt32(kVK_Space), UInt32(optionKey | shiftKey), id,
+                                         GetApplicationEventTarget(), 0, &hotKeyRef)
+        if status != noErr { NSLog("cue: could not register Option+Shift+Space (status \(status))") }
+    }
+
+    // MARK: menu bar
+
+    private func buildMenu() {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        statusItem.button?.image = NSImage(systemSymbolName: "text.bubble", accessibilityDescription: "cue")
+
+        let menu = NSMenu()
+        menu.delegate = self
+
+        toggleItem = NSMenuItem(title: "Option + Drag / Double-Click lookup", action: #selector(toggleTrigger), keyEquivalent: "")
+        toggleItem.target = self
+        toggleItem.state = UserDefaults.standard.bool(forKey: Self.enabledKey) ? .on : .off
+        menu.addItem(toggleItem)
+
+        let now = NSMenuItem(title: "Look Up Selection        ⌥⇧Space", action: #selector(lookupFromMenu), keyEquivalent: "")
+        now.target = self
+        menu.addItem(now)
+
+        menu.addItem(.separator())
+        accessItem = NSMenuItem(title: "", action: #selector(openAccessibilitySettings), keyEquivalent: "")
+        accessItem.target = self
+        menu.addItem(accessItem)
+        menu.addItem(.separator())
+        menu.addItem(NSMenuItem(title: "Quit cue", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        statusItem.menu = menu
+        refreshAccessibilityItem()
+    }
+
+    func menuWillOpen(_ menu: NSMenu) { refreshAccessibilityItem() }
+
+    private func refreshAccessibilityItem() {
+        let ok = AXIsProcessTrusted()
+        accessItem.title = ok ? "Accessibility: allowed ✓" : "Accessibility: NOT allowed — open Settings…"
+        accessItem.isEnabled = !ok
+    }
+
+    @objc private func toggleTrigger() {
+        trigger.enabled.toggle()
+        toggleItem.state = trigger.enabled ? .on : .off
+        UserDefaults.standard.set(trigger.enabled, forKey: Self.enabledKey)
+    }
+
+    @objc private func lookupFromMenu() {
+        // The menu is closing. Wait a moment so the app under it is frontmost again.
+        let p = NSEvent.mouseLocation
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.lookupSelection(at: p) }
+    }
+
+    @objc private func openAccessibilitySettings() {
+        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
+    }
+
+    // MARK: debug
+
+    /// `open cue-mac.app --args --lookup TERM [--window TEXT] [--at X,Y]` shows the panel with no mouse needed.
+    private func handleDebugArguments() {
+        let args = CommandLine.arguments
+        func value(_ flag: String) -> String? {
+            guard let i = args.firstIndex(of: flag), i + 1 < args.count else { return nil }
+            return args[i + 1]
+        }
+        guard let term = value("--lookup") else { return }
+        var point = NSEvent.mouseLocation
+        if let at = value("--at")?.split(separator: ",").compactMap({ Double($0) }), at.count == 2 {
+            point = CGPoint(x: at[0], y: at[1])
+        }
+        tooltip.show(term: term, window: value("--window") ?? term, sourceApp: "cue-debug", at: point)
+    }
+}
