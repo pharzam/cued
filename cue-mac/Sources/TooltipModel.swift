@@ -11,11 +11,19 @@ final class TooltipModel: ObservableObject {
             case result(ExplainResult)
             case failed(String)
         }
+        enum Detail {
+            case idle
+            case loading(since: Date)
+            case done(DetailResult)
+            case failed(String)
+        }
         let id = UUID()
         let term: String
         let window: String
         let sourceApp: String
         var state: State
+        var detail: Detail = .idle
+        var showDetail = false
     }
 
     @Published var stack: [Entry] = []
@@ -72,8 +80,36 @@ final class TooltipModel: ObservableObject {
         tasks[last.id] = nil
     }
 
+    /// "More detail": ask for the longer explanation. The short one and the translations stay.
+    func loadDetail() {
+        guard let entry = current, case .result = entry.state else { return }
+        let id = entry.id
+        update(id) { $0.detail = .loading(since: Date()); $0.showDetail = false }
+        tasks[id]?.cancel()
+        tasks[id] = Task { [weak self] in
+            guard let self else { return }
+            do {
+                let d = try await client.detail(term: entry.term, window: entry.window, sourceApp: entry.sourceApp,
+                                                provider: provider.isEmpty ? nil : provider)
+                if Task.isCancelled { return }
+                update(id) { $0.detail = .done(d); $0.showDetail = true }
+            } catch is CancellationError {
+            } catch {
+                if !Task.isCancelled {
+                    update(id) { $0.detail = .failed((error as? CuedError)?.message ?? error.localizedDescription) }
+                }
+            }
+        }
+    }
+
+    func toggleDetail() {
+        guard let cur = current, case .done = cur.detail else { return }
+        update(cur.id) { $0.showDetail.toggle() }
+    }
+
     func retry() {
         guard let cur = current else { return }
+        update(cur.id) { $0.detail = .idle; $0.showDetail = false }
         setState(cur.id, .loading(since: Date()))
         run(cur.id)
     }
@@ -129,7 +165,11 @@ final class TooltipModel: ObservableObject {
     }
 
     private func setState(_ id: UUID, _ s: Entry.State) {
+        update(id) { $0.state = s }
+    }
+
+    private func update(_ id: UUID, _ change: (inout Entry) -> Void) {
         guard let i = stack.firstIndex(where: { $0.id == id }) else { return }
-        stack[i].state = s
+        change(&stack[i])
     }
 }

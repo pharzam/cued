@@ -9,7 +9,7 @@ struct TooltipView: View {
             if let entry = model.current {
                 switch entry.state {
                 case .loading(let since): loading(since)
-                case .result(let r): result(r)
+                case .result(let r): result(r, entry)
                 case .failed(let msg): failed(msg)
                 }
             }
@@ -88,14 +88,21 @@ struct TooltipView: View {
         }
     }
 
-    private func result(_ r: ExplainResult) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(r.definition)
+    private func result(_ r: ExplainResult, _ entry: TooltipModel.Entry) -> some View {
+        var definition = r.definition
+        var chips = r.followUpTerms
+        if entry.showDetail, case .done(let d) = entry.detail {
+            definition = d.definition
+            if !d.followUpTerms.isEmpty { chips = d.followUpTerms }
+        }
+        return VStack(alignment: .leading, spacing: 10) {
+            Text(definition)
                 .font(.system(size: 14))
                 .lineSpacing(3)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .fixedSize(horizontal: false, vertical: true)
                 .textSelection(.enabled)
+            detailControl(entry)
 
             Divider().opacity(0.4)
 
@@ -119,9 +126,9 @@ struct TooltipView: View {
                     .textSelection(.enabled)
             }
 
-            if !r.followUpTerms.isEmpty {
+            if !chips.isEmpty {
                 FlowLayout(spacing: 6) {
-                    ForEach(r.followUpTerms, id: \.self) { t in
+                    ForEach(chips, id: \.self) { t in
                         Button { model.push(t) } label: {
                             Text(t)
                                 .font(.system(size: 11, design: .monospaced))
@@ -133,6 +140,38 @@ struct TooltipView: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func detailControl(_ entry: TooltipModel.Entry) -> some View {
+        switch entry.detail {
+        case .idle:
+            linkButton("More detail", "text.append") { model.loadDetail() }
+        case .loading(let since):
+            HStack(spacing: 6) {
+                ProgressView().controlSize(.small)
+                Text("More detail…").font(.system(size: 11))
+                TimelineView(.periodic(from: since, by: 0.5)) { ctx in
+                    Text("\(Int(ctx.date.timeIntervalSince(since)))s")
+                        .font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
+                }
+            }
+        case .done:
+            linkButton(entry.showDetail ? "Show short" : "Show detail",
+                       entry.showDetail ? "text.justify.left" : "text.append") { model.toggleDetail() }
+        case .failed(let msg):
+            VStack(alignment: .leading, spacing: 4) {
+                Text(msg).font(.system(size: 11)).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                linkButton("Try again", "arrow.clockwise") { model.loadDetail() }
+            }
+        }
+    }
+
+    private func linkButton(_ title: String, _ icon: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) { Label(title, systemImage: icon).font(.system(size: 11)) }
+            .buttonStyle(.plain)
+            .foregroundStyle(.secondary)
     }
 
     /// RTL paragraph. The leading RLM makes the base direction RTL even when the text starts in English.

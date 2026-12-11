@@ -24,6 +24,18 @@ pub enum ProviderConfig {
     OpenaiCompat(OpenAiConfig),
     /// Google Gemini `generateContent`.
     Gemini(GeminiConfig),
+    /// Uses other providers for each part of the answer. The three parts run on their own.
+    Split(SplitConfig),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SplitConfig {
+    /// Short English definition (and follow-up terms). Runs in parallel with `translation`.
+    pub definition: String,
+    /// Longer English explanation, asked for with `"detail": true`.
+    pub detail: String,
+    /// Persian and Turkish translation of the term.
+    pub translation: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -80,22 +92,33 @@ fn default_gemini_base() -> String {
     "https://generativelanguage.googleapis.com/v1beta".into()
 }
 
+fn devin_cli(model: &str) -> ProviderConfig {
+    ProviderConfig::Cli(CliConfig {
+        command: "devin".into(),
+        // `normal` auto-approves read-only tools only. In print mode nothing
+        // else can be approved, so the run stays read-only.
+        args: ["-p", "--model", model, "--permission-mode", "normal", "--respect-workspace-trust", "false"]
+            .map(String::from)
+            .to_vec(),
+        timeout_secs: default_cli_timeout(),
+        cwd: None,
+    })
+}
+
 impl Default for Config {
     fn default() -> Self {
         let mut providers = BTreeMap::new();
         providers.insert(
-            "devin_cli".into(),
-            ProviderConfig::Cli(CliConfig {
-                command: "devin".into(),
-                // `normal` auto-approves read-only tools only. In print mode nothing
-                // else can be approved, so the run stays read-only.
-                args: ["-p", "--permission-mode", "normal", "--respect-workspace-trust", "false"]
-                    .map(String::from)
-                    .to_vec(),
-                timeout_secs: default_cli_timeout(),
-                cwd: None,
+            "default".into(),
+            ProviderConfig::Split(SplitConfig {
+                definition: "devin_flash".into(),
+                detail: "devin_haiku".into(),
+                translation: "devin_gemini".into(),
             }),
         );
+        providers.insert("devin_flash".into(), devin_cli("swe-2-flash-medium"));
+        providers.insert("devin_haiku".into(), devin_cli("claude-haiku-5-5-low"));
+        providers.insert("devin_gemini".into(), devin_cli("gemini-3-7-flash-low"));
         providers.insert(
             "local_or_openai".into(),
             ProviderConfig::OpenaiCompat(OpenAiConfig {
@@ -116,7 +139,7 @@ impl Default for Config {
                 timeout_secs: 15,
             }),
         );
-        Config { listen: default_listen(), active_provider: "fast_cloud".into(), providers }
+        Config { listen: default_listen(), active_provider: "default".into(), providers }
     }
 }
 
@@ -124,6 +147,18 @@ impl Config {
     pub fn validate(&self) -> Result<(), String> {
         if !self.providers.contains_key(&self.active_provider) {
             return Err(format!("active_provider '{}' is not in providers", self.active_provider));
+        }
+        for (name, p) in &self.providers {
+            let ProviderConfig::Split(split) = p else { continue };
+            for part in [&split.definition, &split.detail, &split.translation] {
+                match self.providers.get(part) {
+                    None => return Err(format!("split provider '{name}' uses unknown provider '{part}'")),
+                    Some(ProviderConfig::Split(_)) => {
+                        return Err(format!("split provider '{name}' cannot use another split provider '{part}'"))
+                    }
+                    Some(_) => {}
+                }
+            }
         }
         Ok(())
     }

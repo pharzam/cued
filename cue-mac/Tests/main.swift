@@ -17,8 +17,12 @@ let cfgJSON = #"{"listen":"127.0.0.1:47321","active_provider":"fast_cloud","prov
 let c = try! JSONDecoder().decode(CuedConfig.self, from: Data(cfgJSON.utf8))
 check(c.activeProvider == "fast_cloud", "decode config active provider")
 check(Set(c.providerNames) == ["devin_cli", "local_or_openai", "fast_cloud"], "decode config keeps snake_case provider names")
-check(orderedProviders(c.providerNames) == ["fast_cloud", "local_or_openai", "devin_cli"], "provider order")
-check(orderedProviders(["zeta", "devin_cli", "alpha"]) == ["devin_cli", "alpha", "zeta"], "unknown providers sorted after known")
+check(orderedProviders(c.providerNames) == ["fast_cloud", "local_or_openai", "devin_cli"], "provider order (known names first)")
+check(orderedProviders(["zeta", "fast_cloud", "alpha", "default"]) == ["default", "fast_cloud", "alpha", "zeta"], "default first, unknown providers sorted after known")
+
+let detailJSON = #"{"provider_used":"default","definition":"A longer one.","follow_up_terms":["retry"]}"#
+let dr = try! JSONDecoder().decode(DetailResult.self, from: Data(detailJSON.utf8))
+check(dr.definition == "A longer one." && dr.followUpTerms == ["retry"], "decode detail result (no translations)")
 
 // --- RTL ---
 let fa = rtlText(r.definition)

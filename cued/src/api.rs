@@ -9,13 +9,14 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::sync::RwLock;
 
-use crate::config::{self, Config};
+use crate::config::{self, Config, ProviderConfig};
 use crate::extract::first_json_object;
-use crate::prompt::{self, ExplainRequest, ExplainResponse, ModelOutput};
+use crate::prompt::{self, DefinitionOutput, ExplainRequest, ExplainResponse, ModelOutput, TranslationOutput};
 use crate::providers::{self, ProviderError};
 
 #[derive(Clone)]
@@ -50,6 +51,11 @@ pub fn router(state: AppState) -> Router {
 pub struct ApiError(StatusCode, String);
 
 impl ApiError {
+    /// Put the name of the failed part in front of the message.
+    fn in_part(self, part: &str) -> Self {
+        Self(self.0, format!("{part}: {}", self.1))
+    }
+
     fn bad(msg: impl Into<String>) -> Self {
         Self(StatusCode::BAD_REQUEST, msg.into())
     }
@@ -134,8 +140,32 @@ async fn set_provider(State(s): State<AppState>, Json(body): Json<SetProvider>) 
     Ok(Json(json!({ "active_provider": body.provider, "persisted": body.persist })))
 }
 
+/// What to run for one request, copied out of the config so no lock is held while we wait.
+enum Plan {
+    Single(ProviderConfig),
+    Split { definition: ProviderConfig, detail: ProviderConfig, translation: ProviderConfig },
+}
+
+/// Run one provider and read the first JSON object of shape `T` from its output.
+async fn call<T: DeserializeOwned>(
+    http: &reqwest::Client,
+    cfg: &ProviderConfig,
+    system: &str,
+    user: &str,
+    part: &str,
+) -> Result<T, ApiError> {
+    let raw = providers::build(cfg, http)
+        .complete(system, user)
+        .await
+        .map_err(|e| ApiError::from(e).in_part(part))?;
+    first_json_object::<T>(&raw).ok_or_else(|| {
+        tracing::warn!(part, "no valid JSON object in provider output");
+        ApiError(StatusCode::BAD_GATEWAY, format!("{part}: provider output has no valid JSON object"))
+    })
+}
+
 async fn explain(State(s): State<AppState>, Json(req): Json<ExplainRequest>) -> Result<Json<ExplainResponse>, ApiError> {
-    let term = req.target_term.trim();
+    let term = req.target_term.trim().to_string();
     if term.is_empty() {
         return Err(ApiError::bad("target_term is empty"));
     }
@@ -143,26 +173,46 @@ async fn explain(State(s): State<AppState>, Json(req): Json<ExplainRequest>) -> 
         return Err(ApiError::bad(format!("target_term is longer than {} characters", prompt::MAX_TERM_CHARS)));
     }
 
-    // Copy what we need, then release the lock before any network or process wait.
-    let (name, provider_cfg) = {
+    let (name, plan) = {
         let cfg = s.config.read().await;
         let name = req.provider_override.clone().unwrap_or_else(|| cfg.active_provider.clone());
-        let Some(p) = cfg.providers.get(&name) else {
-            return Err(ApiError(StatusCode::NOT_FOUND, format!("unknown provider '{name}'")));
+        let unknown = || ApiError(StatusCode::NOT_FOUND, format!("unknown provider '{name}'"));
+        let plan = match cfg.providers.get(&name).ok_or_else(unknown)? {
+            ProviderConfig::Split(sp) => {
+                let get = |n: &String| {
+                    cfg.providers.get(n).cloned().ok_or_else(|| {
+                        ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("split provider uses unknown provider '{n}'"))
+                    })
+                };
+                Plan::Split { definition: get(&sp.definition)?, detail: get(&sp.detail)?, translation: get(&sp.translation)? }
+            }
+            other => Plan::Single(other.clone()),
         };
-        (name, p.clone())
+        (name, plan)
     };
 
-    let provider = providers::build(&provider_cfg, &s.http);
-    let raw = provider.complete(prompt::SYSTEM_PROMPT, &prompt::user_prompt(&req)).await?;
+    let user = prompt::user_prompt(&req);
+    let bad_output = || ApiError(StatusCode::BAD_GATEWAY, "provider returned an empty answer".to_string());
 
-    first_json_object::<ModelOutput>(&raw)
-        .and_then(|m| ExplainResponse::from_model(&name, m))
-        .map(Json)
-        .ok_or_else(|| {
-            tracing::warn!(provider = %name, "no valid JSON object in provider output");
-            ApiError(StatusCode::BAD_GATEWAY, "provider output has no valid JSON object".into())
-        })
+    let response = match (plan, req.detail) {
+        (Plan::Single(p), false) => {
+            let m: ModelOutput = call(&s.http, &p, prompt::SYSTEM_PROMPT, &user, &name).await?;
+            ExplainResponse::full(&name, &term, m)
+        }
+        (Plan::Single(p), true) | (Plan::Split { detail: p, .. }, true) => {
+            let d: DefinitionOutput = call(&s.http, &p, prompt::DETAIL_PROMPT, &user, "detail").await?;
+            ExplainResponse::detail(&name, &term, d)
+        }
+        (Plan::Split { definition, translation, .. }, false) => {
+            // The two parts do not depend on each other: run them together.
+            let (d, t) = tokio::join!(
+                call::<DefinitionOutput>(&s.http, &definition, prompt::DEFINITION_PROMPT, &user, "definition"),
+                call::<TranslationOutput>(&s.http, &translation, prompt::TRANSLATION_PROMPT, &user, "translation"),
+            );
+            ExplainResponse::from_parts(&name, &term, d?, t?)
+        }
+    };
+    response.map(Json).ok_or_else(bad_output)
 }
 
 #[cfg(test)]

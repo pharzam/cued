@@ -36,6 +36,17 @@ pub fn build(cfg: &ProviderConfig, http: &reqwest::Client) -> Box<dyn LlmProvide
         ProviderConfig::Cli(c) => Box::new(cli::CliProvider::new(c.clone())),
         ProviderConfig::OpenaiCompat(c) => Box::new(openai::OpenAiProvider::new(c.clone(), http.clone())),
         ProviderConfig::Gemini(c) => Box::new(gemini::GeminiProvider::new(c.clone(), http.clone())),
+        // The API layer turns a split provider into its parts first. This is only a guard.
+        ProviderConfig::Split(_) => Box::new(NotCallable),
+    }
+}
+
+struct NotCallable;
+
+#[async_trait]
+impl LlmProvider for NotCallable {
+    async fn complete(&self, _: &str, _: &str) -> Result<String, ProviderError> {
+        Err(ProviderError::Failed("a split provider cannot be called directly".into()))
     }
 }
 

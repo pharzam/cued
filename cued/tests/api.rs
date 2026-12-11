@@ -5,7 +5,7 @@ use axum::http::{Request, StatusCode};
 use axum::routing::post;
 use axum::{Json, Router};
 use cued::api::{router, AppState};
-use cued::config::{CliConfig, Config, OpenAiConfig, ProviderConfig};
+use cued::config::{CliConfig, Config, OpenAiConfig, ProviderConfig, SplitConfig};
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -166,10 +166,92 @@ async fn default_config_is_created_and_reloaded() {
     assert!(path.exists());
     let b = cued::config::load_or_create(&path).await.unwrap();
     assert_eq!(a.active_provider, b.active_provider);
-    assert_eq!(a.active_provider, "fast_cloud");
-    assert_eq!(b.providers.len(), 3);
+    assert_eq!(a.active_provider, "default");
+    assert_eq!(b.providers.len(), 6);
     // Invalid file is an error and is not overwritten.
     std::fs::write(&path, "{ broken").unwrap();
     assert!(cued::config::load_or_create(&path).await.is_err());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ broken");
+}
+
+fn split(d: &str, det: &str, t: &str) -> ProviderConfig {
+    ProviderConfig::Split(SplitConfig { definition: d.into(), detail: det.into(), translation: t.into() })
+}
+
+/// A provider that prints `json` only if the prompt it gets on stdin contains `needle`.
+fn canned(needle: &str, json: &str) -> ProviderConfig {
+    sh(&format!("in=$(cat); case \"$in\" in *'{needle}'*) echo '{json}';; *) echo wrong prompt >&2; exit 9;; esac"), 5)
+}
+
+const DEF: &str = r#"{"definition":"Plain English.","follow_up_terms":["PUT","Idempotent","a","b","c"]}"#;
+const DETAIL: &str = r#"{"definition":"A longer explanation with more words.","follow_up_terms":["retry"]}"#;
+const TRANS: &str = r#"{"fa_translation":"ترجمه (idempotent)","tr_translation":"idempotent (idempotent)"}"#;
+
+#[tokio::test]
+async fn split_runs_parts_with_their_own_prompts_and_merges() {
+    let (s, _) = state(
+        vec![
+            ("default", split("d", "h", "t")),
+            ("d", canned("1-2 short sentences", DEF)),
+            ("h", canned("3-5 short sentences", DETAIL)),
+            ("t", canned("fa_translation", TRANS)),
+        ],
+        "default",
+    );
+    let app = router(s);
+    let (st, v) = call(&app, "POST", "/explain", Some(json!({"target_term":"idempotent","local_window":"x"})), &[]).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["provider_used"], "default");
+    assert_eq!(v["definition"], "Plain English.");
+    assert_eq!(v["fa_translation"], "ترجمه (idempotent)");
+    assert_eq!(v["tr_translation"], "idempotent", "echo is collapsed");
+    assert_eq!(v["follow_up_terms"], json!(["PUT", "a", "b"]), "target term dropped, capped at 3");
+
+    // detail uses the detail provider only and has no translations
+    let (st, v) = call(&app, "POST", "/explain", Some(json!({"target_term":"idempotent","detail":true})), &[]).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["definition"], "A longer explanation with more words.");
+    assert!(v.get("fa_translation").is_none() && v.get("tr_translation").is_none());
+}
+
+#[tokio::test]
+async fn split_parts_run_in_parallel() {
+    let slow = |json: &str| sh(&format!("cat >/dev/null; sleep 1; echo '{json}'"), 5);
+    let (s, _) = state(
+        vec![("default", split("d", "d", "t")), ("d", slow(DEF)), ("t", slow(TRANS))],
+        "default",
+    );
+    let t = std::time::Instant::now();
+    let (st, _) = call(&router(s), "POST", "/explain", Some(json!({"target_term":"x"})), &[]).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(t.elapsed().as_millis() < 1800, "took {:?}", t.elapsed());
+}
+
+#[tokio::test]
+async fn split_failure_names_the_part() {
+    let (s, _) = state(
+        vec![("default", split("d", "d", "t")), ("d", canned("1-2 short sentences", DEF)), ("t", sh("cat >/dev/null; exit 3", 5))],
+        "default",
+    );
+    let (st, v) = call(&router(s), "POST", "/explain", Some(json!({"target_term":"x"})), &[]).await;
+    assert_eq!(st, StatusCode::BAD_GATEWAY);
+    assert!(v["error"].as_str().unwrap().starts_with("translation:"), "{v}");
+}
+
+#[tokio::test]
+async fn single_provider_detail_mode_uses_detail_prompt() {
+    let (s, _) = state(vec![("p", canned("3-5 short sentences", DETAIL))], "p");
+    let (st, v) = call(&router(s), "POST", "/explain", Some(json!({"target_term":"x","detail":true})), &[]).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(v["definition"], "A longer explanation with more words.");
+}
+
+#[test]
+fn config_validation_checks_split_parts() {
+    let mut c = Config::default();
+    assert!(c.validate().is_ok());
+    c.providers.insert("default".into(), split("devin_flash", "devin_haiku", "nope"));
+    assert!(c.validate().unwrap_err().contains("unknown provider 'nope'"));
+    c.providers.insert("default".into(), split("devin_flash", "default", "devin_gemini"));
+    assert!(c.validate().unwrap_err().contains("another split"));
 }

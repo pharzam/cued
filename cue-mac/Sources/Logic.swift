@@ -126,7 +126,7 @@ func rtlText(_ s: String) -> String {
 
 // MARK: - Providers
 
-let preferredProviderOrder = ["fast_cloud", "local_or_openai", "devin_cli"]
+let preferredProviderOrder = ["default", "devin_flash", "devin_haiku", "devin_gemini", "fast_cloud", "local_or_openai"]
 
 func orderedProviders(_ names: [String]) -> [String] {
     let known = preferredProviderOrder.filter(names.contains)

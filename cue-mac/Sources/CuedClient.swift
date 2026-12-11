@@ -16,6 +16,17 @@ struct ExplainResult: Decodable, Equatable {
     }
 }
 
+/// Answer to `"detail": true`: a longer definition, no translations.
+struct DetailResult: Decodable, Equatable {
+    let definition: String
+    let followUpTerms: [String]
+
+    enum CodingKeys: String, CodingKey {
+        case definition
+        case followUpTerms = "follow_up_terms"
+    }
+}
+
 private struct Ignored: Decodable {
     init(from decoder: Decoder) throws {}
 }
@@ -61,6 +72,15 @@ final class CuedClient {
     func explain(term: String, window: String, sourceApp: String, provider: String?) async throws -> ExplainResult {
         var body: [String: AnyEncodable] = [
             "target_term": .init(term), "local_window": .init(window), "source_app": .init(sourceApp),
+        ]
+        if let provider { body["provider_override"] = .init(provider) }
+        return try await send("POST", "explain", body: body)
+    }
+
+    func detail(term: String, window: String, sourceApp: String, provider: String?) async throws -> DetailResult {
+        var body: [String: AnyEncodable] = [
+            "target_term": .init(term), "local_window": .init(window), "source_app": .init(sourceApp),
+            "detail": .init(true),
         ]
         if let provider { body["provider_override"] = .init(provider) }
         return try await send("POST", "explain", body: body)
