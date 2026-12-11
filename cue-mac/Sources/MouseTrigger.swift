@@ -6,7 +6,7 @@ import AppKit
 final class MouseTrigger {
     var enabled = true
     /// Called on the main thread, after the capture delay, with the mouse-up location.
-    var onTrigger: ((CGPoint) -> Void)?
+    var onTrigger: ((CGPoint, Int) -> Void)?
     /// Called for every left mouse down, with its location.
     var onMouseDown: ((CGPoint) -> Void)?
     var onEscape: (() -> Void)?
@@ -15,6 +15,7 @@ final class MouseTrigger {
     private var optionActive = false
     private var downLocation = CGPoint.zero
     private var moved = false
+    private var clipboardAtDown = 0
 
     func start() {
         let mouse = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { [weak self] e in
@@ -33,6 +34,7 @@ final class MouseTrigger {
             downLocation = NSEvent.mouseLocation
             moved = false
             optionActive = enabled && e.modifierFlags.contains(.option)
+            clipboardAtDown = NSPasteboard.general.changeCount
             onMouseDown?(downLocation)
         case .leftMouseDragged:
             guard optionActive else { return }
@@ -43,9 +45,10 @@ final class MouseTrigger {
             optionActive = false
             guard wasActive, moved || e.clickCount == 2 else { return }
             let point = NSEvent.mouseLocation
+            let baseline = clipboardAtDown
             // Let the app finish updating its selection first.
             DispatchQueue.main.asyncAfter(deadline: .now() + Limits.captureDelay) { [weak self] in
-                self?.onTrigger?(point)
+                self?.onTrigger?(point, baseline)
             }
         default:
             break

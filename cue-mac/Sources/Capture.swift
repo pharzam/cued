@@ -10,20 +10,36 @@ enum Capture {
         case tooLong
     }
 
-    static func capture() -> Outcome {
+    /// `clipboardBaseline` is the clipboard change count taken when the mouse went down.
+    /// Terminals often copy the selection themselves (Alacritty `save_to_clipboard`, tmux).
+    /// If the count moved, that copy is the selection and we do not need to press Cmd+C.
+    static func capture(clipboardBaseline: Int?) -> Outcome {
         let app = NSWorkspace.shared.frontmostApplication
         let sourceApp = app?.localizedName ?? ""
+        let trusted = AXIsProcessTrusted()
 
         var window = ""
         var raw: String?
-        if AXIsProcessTrusted(), let ax = axSelection(pid: app?.processIdentifier) {
+        var path = "none"
+        if trusted, let ax = axSelection(pid: app?.processIdentifier) {
             raw = ax.text
             window = ax.window
+            path = "accessibility"
         }
-        if trimmedSelection(raw) == nil, AXIsProcessTrusted() {
-            raw = clipboardSelection()
+        if trimmedSelection(raw) == nil, let base = clipboardBaseline, let copied = clipboardCopiedByApp(since: base) {
+            raw = copied
+            path = "app-copied"
         }
-        guard let text = trimmedSelection(raw) else { return .empty }
+        if trimmedSelection(raw) == nil, trusted {
+            waitForModifiersUp()
+            if let copied = clipboardSelection() {
+                raw = copied
+                path = "cmd-c"
+            }
+        }
+        let text = trimmedSelection(raw)
+        CueLog.write("capture app=\(app?.bundleIdentifier ?? "?") trusted=\(trusted) path=\(path) length=\(text?.count ?? 0)")
+        guard let text else { return .empty }
         if text.count > Limits.maxSelection { return .tooLong }
         return .selection(CapturedSelection(text: text, window: window.isEmpty ? text : window, sourceApp: sourceApp))
     }
@@ -87,6 +103,27 @@ enum Capture {
     }
 
     // MARK: Clipboard fallback
+
+    /// Wait up to 0.25 s for the app to put the selection on the clipboard by itself.
+    private static func clipboardCopiedByApp(since baseline: Int) -> String? {
+        let pb = NSPasteboard.general
+        let deadline = Date().addingTimeInterval(0.25)
+        repeat {
+            if pb.changeCount != baseline { return pb.string(forType: .string) }
+            Thread.sleep(forTimeInterval: 0.02)
+        } while Date() < deadline
+        return nil
+    }
+
+    /// Cmd+C only works as copy if no other modifier is held. After Option+drag or Option+Shift+Space
+    /// the user is usually still holding keys. Wait until they let go (at most 1.5 s).
+    private static func waitForModifiersUp() {
+        let held: CGEventFlags = [.maskAlternate, .maskShift, .maskControl, .maskCommand]
+        let deadline = Date().addingTimeInterval(1.5)
+        while !CGEventSource.flagsState(.combinedSessionState).intersection(held).isEmpty, Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.015)
+        }
+    }
 
     private typealias Snapshot = [[(NSPasteboard.PasteboardType, Data)]]
 

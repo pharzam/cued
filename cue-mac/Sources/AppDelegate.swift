@@ -26,7 +26,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary)
 
         trigger.enabled = UserDefaults.standard.bool(forKey: Self.enabledKey)
-        trigger.onTrigger = { [weak self] p in self?.lookupSelection(at: p) }
+        trigger.onTrigger = { [weak self] p, baseline in
+            CueLog.write("option-mouse trigger")
+            self?.lookupSelection(at: p, clipboardBaseline: baseline) }
         trigger.onMouseDown = { [weak self] p in
             guard let self, tooltip.isVisible, !tooltip.frame.contains(p) else { return }
             tooltip.hide()
@@ -49,11 +51,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: lookup
 
     /// Read the selection on a background thread, then show the panel on the main thread.
-    private func lookupSelection(at point: CGPoint) {
+    private func lookupSelection(at point: CGPoint, clipboardBaseline: Int? = nil) {
         guard !busy else { return }
         busy = true
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let outcome = Capture.capture()
+            let outcome = Capture.capture(clipboardBaseline: clipboardBaseline)
             Task { @MainActor in
                 guard let self else { return }
                 self.busy = false
@@ -80,7 +82,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: hot key (Option + Shift + Space)
 
     private func registerHotKey() {
-        hotKeyAction = { [weak self] in self?.lookupSelection(at: NSEvent.mouseLocation) }
+        hotKeyAction = { [weak self] in
+            CueLog.write("hotkey pressed")
+            self?.lookupSelection(at: NSEvent.mouseLocation)
+        }
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
             DispatchQueue.main.async { MainActor.assumeIsolated { hotKeyAction?() } }
