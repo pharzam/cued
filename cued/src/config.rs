@@ -119,6 +119,16 @@ impl Default for Config {
         providers.insert("devin_flash".into(), devin_cli("swe-2-flash-medium"));
         providers.insert("devin_haiku".into(), devin_cli("claude-haiku-5-5-low"));
         providers.insert("devin_gemini".into(), devin_cli("gemini-3-7-flash-low"));
+        // Apple's on-device model, through the `cue-apple` helper (see ../cue-apple).
+        providers.insert(
+            "apple_local".into(),
+            ProviderConfig::Cli(CliConfig {
+                command: "cue-apple".into(),
+                args: vec![],
+                timeout_secs: 20,
+                cwd: None,
+            }),
+        );
         providers.insert(
             "local_or_openai".into(),
             ProviderConfig::OpenaiCompat(OpenAiConfig {

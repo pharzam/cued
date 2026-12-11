@@ -81,3 +81,16 @@ Then check System Settings → Keyboard → Keyboard Shortcuts → Services → 
 ## Debug
 
 `open -n cue-mac.app --args --lookup TERM [--window TEXT] [--at X,Y]` shows the tooltip with no mouse.
+
+## Apple's on-device model (`apple_local`)
+
+`cue-apple/` is a small command that runs a prompt through Apple's on-device model
+(macOS 26+, Apple Intelligence on). `cued` runs it like any other CLI provider.
+
+```sh
+cd cue-apple && ./build.sh install     # copies to ~/.local/bin/cue-apple
+```
+
+Then pick **apple_local** in the menu-bar **Default model** submenu. It is fast (1-2.5 s), free and
+offline. Quality is lower than the `devin` models, and **Persian is not a supported language** for it:
+use it for English and Turkish, and Gemini for Persian.
